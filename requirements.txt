@@ -1,0 +1,7 @@
+pandas
+neo4j
+openai
+sentence-transformers
+boto3
+python-dotenv
+google-cloud-aiplatform
