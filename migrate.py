@@ -5,9 +5,12 @@ load_dotenv() # Tải các biến môi trường từ file .env
 import pandas as pd
 from neo4j import GraphDatabase
 import numpy as np
-import boto3
 import json
 import os
+from build_context_macroeconomics.master import build_context_master
+import vertexai
+from vertexai.language_models import TextEmbeddingModel
+import google.auth
 
 class Neo4jMigrator:
     def __init__(self, uri, user, password):
@@ -16,12 +19,19 @@ class Neo4jMigrator:
         self.driver = GraphDatabase.driver(uri, auth=(user, password))
         
         try:
-            print("Initializing AWS Bedrock client...")
-            self.bedrock = boto3.client(service_name='bedrock-runtime')
-            print("AWS Bedrock client initialized.")
+            print("Initializing Google Vertex AI client...")
+            # Set the GOOGLE_APPLICATION_CREDENTIALS environment variable
+            credentials_path = 'gcp_creds/stocksgpt-463809-600cf26ea0b7.json'
+            os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = credentials_path
+            
+            # Initialize Vertex AI
+            credentials, project_id = google.auth.default()
+            vertexai.init(project=project_id, credentials=credentials)
+            self.vertex_model = TextEmbeddingModel.from_pretrained("gemini-embedding-001")
+            print("Google Vertex AI client initialized.")
         except Exception as e:
-            print(f"Error initializing Bedrock client: {e}")
-            print("Please ensure your AWS credentials and region are configured correctly.")
+            print(f"Error initializing Vertex AI client: {e}")
+            print("Please ensure your GCP credentials are correctly configured.")
             raise
 
     def close(self):
@@ -47,16 +57,13 @@ class Neo4jMigrator:
         )
         tx.run(query, **record)
 
-    def get_embedding_for_text(self, text, model_id='cohere.embed-multilingual-v3'):
-        body = json.dumps({"texts": [text], "input_type": "search_document"})
-        response = self.bedrock.invoke_model(
-            body=body, 
-            modelId=model_id, 
-            accept="*/*", 
-            contentType="application/json"
+    def get_embedding_for_text(self, text, model_name="gemini-embedding-001"):
+        """Generates an embedding for the given text using Vertex AI."""
+        embedding = self.vertex_model.get_embeddings(
+            [text],  # API expects a list of strings
+            output_dimensionality=1536
         )
-        response_body = json.loads(response.get("body").read())
-        return response_body.get("embeddings")[0]
+        return embedding[0].values  # Return the first (and only) embedding
 
     def process_and_migrate_data(self, csv_path):
         try:
@@ -78,21 +85,10 @@ class Neo4jMigrator:
             for index, row in df.iterrows():
                 print(f"--- Processing record id: {row['id']} ---")
                 # 1. Create context string
-                context_parts = []
-                year = int(row['report_year']) if row['report_year'] else None
-                month = int(row['report_month']) if row['report_month'] else None
-                quarter = int(row['report_quarter']) if row['report_quarter'] else None
+                row_as_dict = row.to_dict()
+                row_as_dict['id_'] = row_as_dict.pop('id')
+                context = build_context_master(**row_as_dict)
 
-                if year:
-                    context_parts.append(f"Năm {year}")
-                if quarter:
-                    context_parts.append(f"quý {quarter}")
-                if month:
-                    context_parts.append(f"tháng {month}")
-                
-                time_context = ", ".join(context_parts) if context_parts else "Thời gian không xác định"
-                context = f"Báo cáo kinh tế vĩ mô {time_context}: chỉ số '{row['norm_name']}' ({row['norm_type_name']}) được ghi nhận là {row['norm_value']} (đơn vị: {row['unit_code']})."
-                
                 # Bỏ qua nếu context rỗng
                 if not context or context.isspace():
                     print(f"  [WARNING] Context is empty for record id: {row['id']}. Skipping.")
@@ -104,7 +100,7 @@ class Neo4jMigrator:
                     embedding = self.get_embedding_for_text(context)
                 except Exception as e:
                     print(f"  [ERROR] Could not get embedding for record id: {row['id']}. Skipping.")
-                    print(f"  Bedrock API Error: {e}")
+                    print(f"  Vertex AI API Error: {e}")
                     continue
 
                 # 3. Prepare record and write to Neo4j
@@ -112,9 +108,9 @@ class Neo4jMigrator:
                     'nodeId': row['id'],
                     'context': context,
                     'embedding': embedding,
-                    'year': year,
-                    'month': month,
-                    'quarter': quarter,
+                    'year': row['report_year'],
+                    'month': row['report_month'],
+                    'quarter': row['report_quarter'],
                     'norm_id': row['norm_id'],
                     'norm_name': row['norm_name'],
                     'norm_type_id': row['norm_type_id'],
@@ -136,7 +132,7 @@ if __name__ == "__main__":
         
         csv_file = 'data/stx_eco_macroeconomics_202508060003.csv'
         
-        print("Starting data migration process with AWS Bedrock (Cohere) embeddings...")
+        print("Starting data migration process with Google Vertex AI (Gemini) embeddings...")
         migrator.process_and_migrate_data(csv_file)
         print("---")
         print("Migration complete.")
@@ -144,9 +140,11 @@ if __name__ == "__main__":
         migrator.close()
         print("Neo4j connection closed.")
         print("\nRECOMMENDED NEXT STEPS:")
-        print("1. Ensure your AWS and Neo4j credentials are correct in the .env file.")
-        print("2. Create the vector index in Neo4j for Cohere embeddings (1024 dimensions).")
+        print("1. Ensure your GCP and Neo4j credentials are correct in the .env file.")
+        print("2. Create the vector index in Neo4j for Gemini embeddings with 1536 dimensions:")
+        print("   CREATE VECTOR INDEX `macroeconomics-gemini-index` FOR (n:Macroeconomics) ON (n.embedding)")
+        print("   OPTIONS {indexConfig: {`vector.dimensions`: 1536, `vector.similarity_function`: 'cosine'}}")
         print("3. Use search.py to query your data.")
 
-    except Exception as e:
+    except Exception as e:  
         print(f"An error occurred: {e}")

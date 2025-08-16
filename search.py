@@ -4,28 +4,25 @@ load_dotenv() # Tải các biến môi trường từ file .env
 
 import os
 import json
-import boto3
 from neo4j import GraphDatabase
 import vertexai
 from vertexai.generative_models import GenerativeModel, GenerationConfig
+from vertexai.language_models import TextEmbeddingModel
 
 class Neo4jHybridSearch:
     def __init__(self, uri, user, password):
-        # --- Neo4j and Bedrock initializations ---
+        # --- Neo4j and Vertex AI initializations ---
         if not all([uri, user, password]):
             raise ValueError("Neo4j credentials are not fully configured in .env file.")
         self.driver = GraphDatabase.driver(uri, auth=(user, password))
-        try:
-            print("Initializing AWS Bedrock client for embeddings...")
-            self.bedrock = boto3.client(service_name='bedrock-runtime')
-            print("AWS Bedrock client initialized.")
-        except Exception as e:
-            print(f"Error initializing Bedrock client: {e}")
-            raise
+        
+        # Set the GOOGLE_APPLICATION_CREDENTIALS environment variable
+        credentials_path = 'gcp_creds/stocksgpt-463809-600cf26ea0b7.json'
+        os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = credentials_path
 
         # --- Vertex AI Initialization ---
         try:
-            print("Initializing Google Cloud Vertex AI client for generation...")
+            print("Initializing Google Cloud Vertex AI client for generation and embeddings...")
             self.gcp_project = os.getenv("GOOGLE_CLOUD_PROJECT")
             self.gcp_location = os.getenv("GOOGLE_CLOUD_LOCATION")
             self.vertex_model_name = os.getenv("VERTEX_AI_MODEL")
@@ -37,6 +34,7 @@ class Neo4jHybridSearch:
 
             vertexai.init(project=self.gcp_project, location=self.gcp_location)
             self.vertex_model = GenerativeModel(self.vertex_model_name)
+            self.embedding_model = TextEmbeddingModel.from_pretrained("gemini-embedding-001")
             print("Vertex AI client initialized.")
         except Exception as e:
             print(f"Error initializing Vertex AI client: {e}")
@@ -46,13 +44,13 @@ class Neo4jHybridSearch:
     def close(self):
         self.driver.close()
 
-    def get_embedding_for_query(self, text, model_id='cohere.embed-multilingual-v3'):
-        body = json.dumps({"texts": [text], "input_type": "search_query"})
-        response = self.bedrock.invoke_model(
-            body=body, modelId=model_id, accept="*/*", contentType="application/json"
+    def get_embedding_for_query(self, text, model_name="gemini-embedding-001"):
+        """Generates an embedding for the given text using Vertex AI."""
+        embedding = self.embedding_model.get_embeddings(
+            [text],  # API expects a list of strings
+            output_dimensionality=1536
         )
-        response_body = json.loads(response.get("body").read())
-        return response_body.get("embeddings")[0]
+        return embedding[0].values  # Return the first (and only) embedding
 
     def hybrid_search(self, query_text, vector_index, ft_index, top_k=5):
         query_vector = self.get_embedding_for_query(query_text)
@@ -120,9 +118,9 @@ if __name__ == "__main__":
     try:
         searcher = Neo4jHybridSearch(os.getenv("NEO4J_URI"), os.getenv("NEO4J_USER"), os.getenv("NEO4J_PASSWORD"))
 
-        vector_index_name = "macroeconomics-cohere-index"
+        vector_index_name = "macroeconomics-gemini-index"
         fulltext_index_name = "macroeconomics-fulltext-index"
-        query_text = "Chỉ số xăng dầu nhập khẩu năm 2025 là bao nhiêu?"
+        query_text = "Chỉ số xăng dầu nhập khẩu năm 2024 là bao nhiêu?"
 
         print(f"\nPerforming Hybrid Search for query: '{query_text}'")
         search_results = searcher.hybrid_search(query_text, vector_index_name, fulltext_index_name)
