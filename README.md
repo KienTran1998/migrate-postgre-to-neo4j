@@ -1,7 +1,7 @@
-<!--    CREATE VECTOR INDEX `macroeconomics-cohere-index` FOR (n:Macroeconomics) ON (n.embedding)
-        OPTIONS {
-          indexConfig: {
-            `vector.dimensions`: 1024,
-            `vector.similarity_function`: 'cosine'
-          }
-        } -->
+CREATE VECTOR INDEX `macroeconomics-gemini-index` FOR (n:Macroeconomics) ON (n.embedding)
+    OPTIONS {
+      indexConfig: {
+        `vector.dimensions`: 1536,
+        `vector.similarity_function`: 'cosine'
+      }
+    }

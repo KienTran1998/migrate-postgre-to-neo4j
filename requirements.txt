@@ -1,7 +1,8 @@
-pandas
-neo4j
-openai
-sentence-transformers
-boto3
 python-dotenv
+pandas
+numpy
+boto3
+neo4j
+requests
+urllib3
 google-cloud-aiplatform
